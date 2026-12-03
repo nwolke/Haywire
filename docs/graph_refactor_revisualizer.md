@@ -7,13 +7,13 @@ calls backward-compatible and leaving backend changes as future recommendations.
 ## Status
 
 - ✅ **Phase 1 — Establish a Reliable Relationship Visualization Domain: COMPLETE**
-- ⬜ Phase 2 — Decompose Page State and Introduce Graph Controls
-- ⬜ Phase 3 — Rebuild the Graph Renderer Around Visual Hierarchy
-- ⬜ Phase 4 — Add Semantic Zoom and Graph Interaction Refinement
-- ⬜ Phase 5 — Deliver Optional Secondary Visualizations
-- ⬜ Phase 6 — Data Lifecycle, Performance, and Quality Hardening
+- ✅ **Phase 2 — Decompose Page State and Introduce Graph Controls: COMPLETE**
+- ✅ Phase 3 — Rebuild the Graph Renderer Around Visual Hierarchy
+- ✅ Phase 4 — Add Semantic Zoom and Graph Interaction Refinement
+- ✅ Phase 5 — Deliver Optional Secondary Visualizations
+- ✅ Phase 6 — Data Lifecycle, Performance, and Quality Hardening
 
-**Next starting story: Story 2.1 — Extract Visualization State Hook and Provider**
+**Next starting story: Story 3.1 — Refactor Graph Shell with Typed Graph Adapter**
 
 ## Execution Sequence
 
@@ -21,7 +21,7 @@ calls backward-compatible and leaving backend changes as future recommendations.
 Phase 1: Visualization Domain (Types -> Metadata -> Selectors -> Precedence)  [DONE]
    │
    ▼
-Phase 2: State & Controls (Visualization State Hook -> Filter Panel -> Empty/Loading States)
+Phase 2: State & Controls (Visualization State Hook -> Filter Panel -> Empty/Loading States)  [DONE]
    │
    ▼
 Phase 3: Graph Renderer & Visual Hierarchy (Graph Shell Adapter -> Cluster Containers ->
@@ -118,7 +118,12 @@ Phase 6: Hardening, Performance & Docs (Data Loading Consolidation -> Performanc
 
 ---
 
-## Phase 2 — Decompose Page State and Introduce Graph Controls
+## Phase 2 — Decompose Page State and Introduce Graph Controls ✅ COMPLETE
+
+Implemented in `src/hooks/useVisualizationState.ts`, `src/domain/visualizationFilters.ts`,
+`src/app/components/RelationshipFilterPanel.tsx` and `src/app/components/ViewState.tsx`.
+Collapsed-organization state and zoom tier are tracked/persisted but not yet consumed by
+the renderer (Phases 3–4). Matrix/Hierarchy view modes fall back to the graph tab until Phase 5.
 
 ### Story 2.1 — Extract Visualization State Hook and Provider
 

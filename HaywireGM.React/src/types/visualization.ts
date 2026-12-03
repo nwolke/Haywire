@@ -1,4 +1,4 @@
-import type { EntityType } from '@/types/entity';
+import type { EntityItem, EntityType } from '@/types/entity';
 
 /**
  * Canonical visualization domain types (Story 1.1).
@@ -153,4 +153,48 @@ export interface VisualizationViewModel {
   nodes: VisualizationNode[];
   edges: AggregateEdge[];
   memberships: MembershipRecord[];
+}
+
+/** A node in the prepared graph model (Story 3.1). */
+export interface GraphNodeModel {
+  key: EntityKey;
+  ref: EntityRef;
+  entity: EntityItem;
+  name: string;
+  subtitle?: string;
+  /** All memberships this entity holds, rendered as badges rather than edges (Story 3.4). */
+  memberships: MembershipRecord[];
+  /** Organizations only: total members present in the filtered dataset. */
+  memberCount: number;
+  /** Organizations only: members currently drawn (not hidden by collapse). */
+  visibleMemberCount: number;
+  collapsed: boolean;
+}
+
+/** One visual edge per entity pair; may summarize edges of collapsed members. */
+export interface GraphEdgeModel {
+  key: string;
+  source: EntityKey;
+  target: EntityKey;
+  relationships: AggregatedRelationshipDetail[];
+  attitudeScore: number;
+  categories: RelationshipCategory[];
+  summarized: boolean;
+}
+
+export interface GraphClusterModel {
+  key: EntityKey;
+  organization: EntityRef;
+  name: string;
+  memberKeys: EntityKey[];
+  /** Total members in the filtered dataset (may exceed `memberKeys.length`). */
+  memberCount: number;
+}
+
+export interface GraphModel {
+  nodes: GraphNodeModel[];
+  edges: GraphEdgeModel[];
+  clusters: GraphClusterModel[];
+  memberships: MembershipRecord[];
+  emptyReason: 'no-entities' | 'filtered-empty' | null;
 }

@@ -1,15 +1,21 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { useParams, Navigate } from "react-router-dom";
-import { NPC, Relationship } from "@/types/npc";
+import { NPC } from "@/types/npc";
 import { PC } from "@/types/pc";
 import { Organization } from "@/types/organization";
-import { EntityItem, EntityType } from "@/types/entity";
-import { useNPCData } from "@/hooks/useNPCData";
-import { usePCData } from "@/hooks/usePCData";
-import { useOrganizationData } from "@/hooks/useOrganizationData";
+import { useCampaignRelationshipData } from "@/hooks/useCampaignRelationshipData";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { RelationshipMatrix } from "@/app/components/RelationshipMatrix";
+import { OrganizationHierarchy } from "@/app/components/OrganizationHierarchy";
+import { GraphTextSummary } from "@/app/components/GraphTextSummary";
+import { buildGraphViewModel } from "@/domain/graphViewModel";
+import type { EntityRef, ViewMode } from "@/types/visualization";
+import { toEntityKey } from "@/types/visualization";
 import { useCampaignData } from "@/hooks/useCampaignData";
 import { EntityGraph } from "@/app/components/EntityGraph";
 import { GraphLegend } from "@/app/components/GraphLegend";
+import { RelationshipFilterPanel } from "@/app/components/RelationshipFilterPanel";
+import { ViewState } from "@/app/components/ViewState";
 import { EntityDetailPanel } from "@/app/components/EntityDetailPanel";
 import { NPCForm } from "@/app/components/NPCForm";
 import { PCForm } from "@/app/components/PCForm";
@@ -33,21 +39,8 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { FALLBACK_RELATIONSHIP_METADATA, listKnownRelationshipTypes, MEMBERSHIP_METADATA } from "@/domain/relationshipMetadata";
-import { deriveExplicitMemberships } from "@/domain/visualizationSelectors";
-import { resolveMemberships } from "@/domain/membershipPrecedence";
-
-const relationshipLegend: { type: string; color: string; label: string }[] = [
-  ...listKnownRelationshipTypes().map(entry => ({ type: entry.type, color: entry.color, label: entry.label })),
-  { type: MEMBERSHIP_METADATA.type, color: MEMBERSHIP_METADATA.color, label: MEMBERSHIP_METADATA.label },
-  { type: FALLBACK_RELATIONSHIP_METADATA.type, color: FALLBACK_RELATIONSHIP_METADATA.color, label: FALLBACK_RELATIONSHIP_METADATA.label },
-];
-
-// Reserve distinct client-only ID bands for derived data:
-// - organizations start at -1,000,000
-// - membership relationships start at -2,000,000
-// This keeps them far away from backend-generated positive IDs and from each other.
-const SYNTHETIC_ORGANIZATION_ID_BASE = -1_000_000;
-const SYNTHETIC_MEMBERSHIP_RELATIONSHIP_ID_BASE = -2_000_000;
+import { describeActiveFilters, filterCampaignData } from "@/domain/visualizationFilters";
+import { useVisualizationState } from "@/hooks/useVisualizationState";
 
 export function CampaignPage() {
   const { id } = useParams<{ id: string }>();
@@ -58,159 +51,17 @@ export function CampaignPage() {
   const { campaigns } = useCampaignData();
   const campaign = campaigns.find(c => c.id === campaignId);
 
-  // Data hooks scoped to this campaign
-  const {
-    npcs,
-    relationships,
-    loading: npcLoading,
-    error: npcError,
-    refreshNpcs,
-    saveNPC,
-    deleteNPC,
-    addRelationship,
-    deleteRelationship,
-    updateRelationship,
-  } = useNPCData(campaignId);
+    // Single data boundary: one normalized dataset, one loading/error state, de-duplicated refresh.
+  const { npcData, pcData, orgData, dataset, loading, error, refresh: handleRefresh } = useCampaignRelationshipData(campaignId);
+  const { npcs, saveNPC, deleteNPC, addRelationship, deleteRelationship, updateRelationship } = npcData;
+  const { pcs, savePc, deletePc } = pcData;
+  const { organizations, refreshOrganizations, saveOrganization, deleteOrganization } = orgData;
+  const { entities, organizationEntities, relationships: allRelationships, warnings } = dataset;
 
-  const {
-    pcs,
-    loading: pcLoading,
-    error: pcError,
-    refreshPcs,
-    savePc,
-    deletePc,
-  } = usePCData(campaignId);
-
-  const {
-    organizations,
-    loading: organizationLoading,
-    error: organizationError,
-    refreshOrganizations,
-    saveOrganization,
-    deleteOrganization,
-  } = useOrganizationData();
-
-  const loading = npcLoading || pcLoading || organizationLoading;
-  const error = [npcError, pcError, organizationError].filter(Boolean).join('; ') || null;
-
-  const organizationEntities = useMemo<EntityItem[]>(() => {
-    const factionNamesByKey = new Map<string, string>();
-    npcs.forEach(npc => {
-      const factionName = npc.faction?.trim();
-      if (!factionName) {
-        return;
-      }
-
-      const factionKey = factionName.toLowerCase();
-      if (!factionNamesByKey.has(factionKey)) {
-        factionNamesByKey.set(factionKey, factionName);
-      }
-    });
-
-    const relationshipOrganizationIds = new Set<number>();
-    relationships.forEach(rel => {
-      if (rel.entityType1 === 'organization') {
-        relationshipOrganizationIds.add(rel.npcId1);
-      }
-      if (rel.entityType2 === 'organization') {
-        relationshipOrganizationIds.add(rel.npcId2);
-      }
-    });
-
-    const matchedFactionKeys = new Set<string>();
-    const realOrganizations = organizations
-      .filter(org => {
-        const key = org.name.trim().toLowerCase();
-        const matchesFaction = factionNamesByKey.has(key);
-        if (matchesFaction) {
-          matchedFactionKeys.add(key);
-        }
-
-        return matchesFaction || relationshipOrganizationIds.has(org.id);
-      })
-      .map((organization): EntityItem => ({
-        id: organization.id,
-        name: organization.name,
-        entityType: 'organization',
-        description: organization.description,
-      }));
-
-    const fallbackOrganizations = Array.from(factionNamesByKey.values())
-      .filter(name => !matchedFactionKeys.has(name.toLowerCase()))
-      .map((name, index): EntityItem => ({
-        id: SYNTHETIC_ORGANIZATION_ID_BASE - index,
-        name,
-        entityType: 'organization',
-        isSynthetic: true,
-      }));
-
-    return [...realOrganizations, ...fallbackOrganizations];
-  }, [npcs, organizations, relationships]);
-
-  const organizationEntityByName = useMemo(() => new Map(
-    organizationEntities.map(organization => [organization.name.trim().toLowerCase(), organization]),
-  ), [organizationEntities]);
-
-  const organizationMembershipRelationships = useMemo<Relationship[]>(() => {
-    // Delegate precedence resolution (explicit relationship membership takes
-    // priority over legacy faction-text membership) to the shared domain
-    // layer (see src/domain/membershipPrecedence.ts) so this logic isn't
-    // duplicated across pages/components.
-    const explicitMemberships = deriveExplicitMemberships(relationships);
-    const memberships = resolveMemberships(explicitMemberships, npcs, organizationEntityByName);
-
-    return memberships
-      .filter((membership): membership is typeof membership & { source: 'inferred' } => membership.source === 'inferred')
-      .map((membership, index) => {
-        const npc = npcs.find(n => n.id === membership.member.id);
-        return {
-          id: SYNTHETIC_MEMBERSHIP_RELATIONSHIP_ID_BASE - index,
-          npcId1: membership.member.id,
-          npcId2: membership.organization.id,
-          entityType1: membership.member.entityType,
-          entityType2: membership.organization.entityType,
-          type: 'member',
-          description: membership.description,
-          attitudeScore: 0,
-          campaignId: npc?.campaignId,
-          isDerived: true,
-        };
-      });
-  }, [npcs, organizationEntityByName, relationships]);
-
-  const allRelationships = useMemo(
-    () => [...relationships, ...organizationMembershipRelationships],
-    [organizationMembershipRelationships, relationships],
-  );
-
-  const entities = useMemo<EntityItem[]>(() => [
-    ...npcs.map((npc): EntityItem => ({
-      id: npc.id,
-      name: npc.name,
-      entityType: 'npc',
-      lineage: npc.lineage,
-      class: npc.class,
-      description: npc.description,
-      faction: npc.faction,
-      notes: npc.notes,
-      campaignId: npc.campaignId,
-    })),
-    ...pcs.map((pc): EntityItem => ({
-      id: pc.id,
-      name: pc.name,
-      entityType: 'pc',
-      description: pc.description,
-      campaignId: pc.campaignId,
-    })),
-    ...organizationEntities,
-  ], [npcs, pcs, organizationEntities]);
-
-  const [selectedEntityKey, setSelectedEntityKey] = useState<{ id: number; entityType: EntityType } | null>(null);
-  const [search, setSearch] = useState("");
-  const [showNPCs, setShowNPCs] = useState(true);
-  const [showPCs, setShowPCs] = useState(true);
-  const [showOrganizations, setShowOrganizations] = useState(true);
-  const [activeCenterTab, setActiveCenterTab] = useState("graph");
+  const { state: viz, actions: vizActions } = useVisualizationState(campaignId);
+  const { search, filters } = viz;
+  const activeCenterTab = viz.viewMode;
+  const selectedEntityKey = viz.selected;
 
   const selectedEntity = useMemo(
     () => selectedEntityKey
@@ -262,28 +113,92 @@ export function CampaignPage() {
     return () => observer?.disconnect();
   }, [activeCenterTab, updateCanvasSize]);
 
-  // Filter entities
-  const filteredEntities = entities.filter(e => {
-    if (e.entityType === 'npc' && !showNPCs) return false;
-    if (e.entityType === 'pc' && !showPCs) return false;
-    if (e.entityType === 'organization' && !showOrganizations) return false;
-    if (search.trim()) {
-      return e.name.toLowerCase().includes(search.toLowerCase());
-    }
-    return true;
-  });
+  const debouncedSearch = useDebouncedValue(search, 200);
+  const selectedKey = selectedEntity ? toEntityKey({ entityType: selectedEntity.entityType, id: selectedEntity.id }) : null;
 
-  // Filter relationships to visible entities
-  const visibleEntityKeys = new Set(filteredEntities.map(e => `${e.entityType}-${e.id}`));
-  const filteredRelationships = allRelationships.filter(rel => {
-    const k1 = `${rel.entityType1}-${rel.npcId1}`;
-    const k2 = `${rel.entityType2}-${rel.npcId2}`;
-    return visibleEntityKeys.has(k1) && visibleEntityKeys.has(k2);
-  });
+  // Full model (nothing collapsed) feeds list/matrix/hierarchy; the graph model applies collapse.
+  const fullModel = useMemo(
+    () => buildGraphViewModel({ entities, relationships: allRelationships, filters, search: debouncedSearch }),
+    [entities, allRelationships, filters, debouncedSearch],
+  );
+  const knownEntityKeys = useMemo(
+    () => entities.map(entity => toEntityKey({ entityType: entity.entityType, id: entity.id })),
+    [entities],
+  );
+  const relationshipLegend = useMemo(() => {
+    const rawTypes = Array.from(new Set(allRelationships.map(relationship => relationship.type)));
+    const knownEntries = listKnownRelationshipTypes();
+    const knownTypes = new Set(knownEntries.map(entry => entry.type));
+    const typesFor = (type: string) => rawTypes.filter(rawType => rawType.trim().toLowerCase() === type);
+    const membershipTypes = Array.from(new Set(
+      allRelationships
+        .filter(relationship => (relationship.entityType1 === 'organization') !== (relationship.entityType2 === 'organization'))
+        .map(relationship => relationship.type),
+    ));
+    return [
+      ...knownEntries.map(entry => ({
+        type: entry.type,
+        filterTypes: typesFor(entry.type),
+        color: entry.color,
+        label: entry.label,
+      })),
+      {
+        type: MEMBERSHIP_METADATA.type,
+        filterTypes: membershipTypes,
+        color: MEMBERSHIP_METADATA.color,
+        label: MEMBERSHIP_METADATA.label,
+      },
+      {
+        type: 'other',
+        filterTypes: rawTypes.filter(rawType => !knownTypes.has(rawType.trim().toLowerCase())),
+        color: FALLBACK_RELATIONSHIP_METADATA.color,
+        label: FALLBACK_RELATIONSHIP_METADATA.label,
+      },
+    ];
+  }, [allRelationships]);
+  const graphModel = useMemo(
+    () => buildGraphViewModel({
+      entities,
+      relationships: allRelationships,
+      filters,
+      search: debouncedSearch,
+      collapsedOrganizations: viz.collapsedOrganizations,
+      pinned: selectedKey ? [selectedKey] : [],
+    }),
+    [entities, allRelationships, filters, debouncedSearch, viz.collapsedOrganizations, selectedKey],
+  );
+  const filteredEntities = useMemo(() => fullModel.nodes.map(n => n.entity), [fullModel]);
+  const emptyReason = fullModel.emptyReason;
+  const activeFilterDescriptions = describeActiveFilters(filters, debouncedSearch);
 
-  const handleRefresh = async () => {
-    await Promise.all([refreshNpcs(), refreshPcs(), refreshOrganizations()]);
-  };
+  const analyticsData = useMemo(() => {
+    const visible = new Set(filteredEntities.map(e => toEntityKey({ entityType: e.entityType, id: e.id })));
+    const keep = (type: 'npc' | 'pc', id: number) => visible.has(toEntityKey({ entityType: type, id }));
+    const filtered = filterCampaignData(entities, allRelationships, filters, debouncedSearch);
+    return {
+      npcs: npcs.filter(n => keep('npc', n.id)),
+      pcs: pcs.filter(p => keep('pc', p.id)),
+      organizations: filteredEntities.filter(e => e.entityType === 'organization'),
+      relationships: filtered.relationships,
+    };
+  }, [filteredEntities, entities, allRelationships, filters, debouncedSearch, npcs, pcs]);
+
+  const organizationKeys = useMemo(
+    () => fullModel.nodes.filter(n => n.ref.entityType === 'organization').map(n => n.key as string),
+    [fullModel],
+  );
+  const selectFromView = useCallback(
+    (node: { ref: EntityRef }) => vizActions.select(node.ref),
+    [vizActions],
+  );
+
+  const viewState = loading && entities.length === 0
+    ? <ViewState kind="loading" />
+    : error && entities.length === 0
+      ? <ViewState kind="error" errorMessage={error} onRetry={handleRefresh} onReset={vizActions.resetFilters} />
+      : emptyReason
+        ? <ViewState kind={emptyReason === 'no-entities' ? 'empty' : 'filtered-empty'} activeFilters={activeFilterDescriptions} onReset={vizActions.resetFilters} />
+        : null;
 
   // NPC CRUD handlers
   const handleAddNPC = () => {
@@ -300,7 +215,7 @@ export function CampaignPage() {
     if (confirm('Are you sure you want to delete this NPC? All their relationships will also be removed.')) {
       await deleteNPC(id);
       if (selectedEntity?.entityType === 'npc' && selectedEntity?.id === id) {
-        setSelectedEntityKey(null);
+        vizActions.select(null);
       }
     }
   };
@@ -320,7 +235,7 @@ export function CampaignPage() {
     if (confirm('Are you sure you want to delete this character?')) {
       await deletePc(id);
       if (selectedEntity?.entityType === 'pc' && selectedEntity?.id === id) {
-        setSelectedEntityKey(null);
+        vizActions.select(null);
       }
     }
   };
@@ -345,7 +260,7 @@ export function CampaignPage() {
     if (confirm('Are you sure you want to delete this organization?')) {
       await deleteOrganization(id);
       if (selectedEntity?.entityType === 'organization' && selectedEntity?.id === id) {
-        setSelectedEntityKey(null);
+        vizActions.select(null);
       }
     }
   };
@@ -436,45 +351,11 @@ export function CampaignPage() {
               <RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} />
             </Button>
 
-            {/* Entity type toggles */}
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                variant={showNPCs ? "default" : "outline"}
-                onClick={() => setShowNPCs(v => !v)}
-                className={showNPCs
-                  ? "bg-primary/80 hover:bg-primary/70 text-primary-foreground"
-                  : "border-primary/30 text-primary hover:bg-primary/10"
-                }
-              >
-                <Shield className="size-3 mr-1" />
-                NPCs
-              </Button>
-              <Button
-                size="sm"
-                variant={showPCs ? "default" : "outline"}
-                onClick={() => setShowPCs(v => !v)}
-                className={showPCs
-                  ? "bg-green-600/80 hover:bg-green-600/70 text-white"
-                  : "border-green-500/30 text-green-400 hover:bg-green-500/10"
-                }
-              >
-                <User className="size-3 mr-1" />
-                PCs
-              </Button>
-              <Button
-                size="sm"
-                variant={showOrganizations ? "default" : "outline"}
-                onClick={() => setShowOrganizations(v => !v)}
-                className={showOrganizations
-                  ? "bg-sky-600/80 hover:bg-sky-600/70 text-white"
-                  : "border-sky-500/30 text-sky-300 hover:bg-sky-500/10"
-                }
-              >
-                <Building2 className="size-3 mr-1" />
-                Orgs
-              </Button>
-            </div>
+            <RelationshipFilterPanel
+              criteria={filters}
+              onChange={vizActions.setFilters}
+              onClearAll={vizActions.resetFilters}
+            />
           </div>
         </div>
 
@@ -508,7 +389,7 @@ export function CampaignPage() {
                   <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
                   <Input
                     value={search}
-                    onChange={e => setSearch(e.target.value)}
+                    onChange={e => vizActions.setSearch(e.target.value)}
                     placeholder="Search..."
                     className="pl-8 h-8 text-sm bg-background/50 border-primary/20"
                   />
@@ -522,7 +403,7 @@ export function CampaignPage() {
                     </div>
                   ) : filteredEntities.length === 0 ? (
                     <p className="text-xs text-muted-foreground text-center py-6 px-2">
-                      {search ? 'No entities match your search.' : 'No entities yet. Add NPCs, PCs, or factions to get started.'}
+                      {emptyReason === 'filtered-empty' ? 'No entities match your filters.' : 'No entities yet. Add NPCs, PCs, or factions to get started.'}
                     </p>
                   ) : (
                     filteredEntities.map(entity => {
@@ -534,7 +415,7 @@ export function CampaignPage() {
                       return (
                         <button
                           key={`${entity.entityType}-${entity.id}`}
-                          onClick={() => setSelectedEntityKey(isSelected ? null : { id: entity.id, entityType: entity.entityType })}
+                          onClick={() => vizActions.select(isSelected ? null : { id: entity.id, entityType: entity.entityType })}
                           className={`w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-lg text-sm transition-colors ${
                             isSelected
                               ? 'bg-primary/20 text-primary'
@@ -597,45 +478,83 @@ export function CampaignPage() {
               </div>
             </div>
 
-            {/* CENTER — graph / analytics */}
+            {/* CENTER — graph / matrix / hierarchy / analytics */}
             <div className="flex-1 flex flex-col min-w-0 gap-2">
+              {warnings.length > 0 && (
+                <div role="alert" className="text-xs rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 px-3 py-1.5">
+                  {warnings.length} relationship{warnings.length === 1 ? '' : 's'} reference missing entities and {warnings.length === 1 ? 'was' : 'were'} skipped.
+                </div>
+              )}
               <Tabs
-                value={activeCenterTab}
-                onValueChange={setActiveCenterTab}
+                value={viz.viewMode}
+                onValueChange={value => vizActions.setViewMode(value as ViewMode)}
                 className="flex-1 min-h-0"
               >
                 <TabsList className="w-full sm:w-auto">
                   <TabsTrigger value="graph">Graph View</TabsTrigger>
+                  <TabsTrigger value="matrix">Matrix</TabsTrigger>
+                  <TabsTrigger value="hierarchy">Hierarchy</TabsTrigger>
                   <TabsTrigger value="analytics">Analytics</TabsTrigger>
                 </TabsList>
 
-                <TabsContent value="graph" className="flex-1 min-h-0 flex flex-col gap-2">
+                {/* The graph stays mounted so layout positions survive tab switches. */}
+                <TabsContent value="graph" forceMount className="flex-1 min-h-0 flex-col gap-2 data-[state=active]:flex hidden">
                   <div ref={canvasContainerRef} className="flex-1 min-h-0 overflow-hidden">
-                    <EntityGraph
-                      entities={filteredEntities}
-                      relationships={filteredRelationships}
-                      selectedEntityId={selectedEntity?.id}
-                      selectedEntityType={selectedEntity?.entityType}
-                      onNodeClick={entity => setSelectedEntityKey(prev =>
-                        prev?.id === entity.id && prev?.entityType === entity.entityType
-                          ? null
-                          : { id: entity.id, entityType: entity.entityType }
-                      )}
-                      width={canvasSize.width}
-                      height={canvasSize.height}
-                    />
+                    {viewState ?? (
+                      <EntityGraph
+                        model={graphModel}
+                        knownEntityKeys={knownEntityKeys}
+                        selectedKey={selectedKey}
+                        onNodeClick={entity => vizActions.toggleSelect({ id: entity.id, entityType: entity.entityType })}
+                        onToggleOrganization={vizActions.toggleOrganizationCollapsed}
+                        onCollapseAll={() => vizActions.setCollapsedOrganizations(organizationKeys)}
+                        onExpandAll={() => vizActions.setCollapsedOrganizations([])}
+                        zoomTier={viz.zoomTier}
+                        onZoomTierChange={vizActions.setZoomTier}
+                        width={canvasSize.width}
+                        height={canvasSize.height}
+                      />
+                    )}
                   </div>
-
-                  {/* Legend */}
-                  <GraphLegend items={relationshipLegend} />
+                  <GraphTextSummary model={graphModel} selectedKey={selectedKey} />
+                  <GraphLegend
+                    items={relationshipLegend}
+                    activeTypes={filters.relationshipTypes}
+                    onToggleTypes={types => vizActions.setFilters({
+                      relationshipTypes: types.every(type => filters.relationshipTypes.includes(type))
+                        ? filters.relationshipTypes.filter(type => !types.includes(type))
+                        : [...new Set([...filters.relationshipTypes, ...types])],
+                    })}
+                  />
                 </TabsContent>
 
-                <TabsContent value="analytics" className="flex-1 min-h-0">
+                <TabsContent value="matrix" className="flex-1 min-h-0">
+                  {viewState ?? <RelationshipMatrix model={fullModel} selectedKey={selectedKey} onSelect={selectFromView} />}
+                </TabsContent>
+
+                <TabsContent value="hierarchy" className="flex-1 min-h-0">
+                  {viewState ?? (
+                    <OrganizationHierarchy
+                      model={fullModel}
+                      collapsedOrganizations={viz.collapsedOrganizations}
+                      selectedKey={selectedKey}
+                      onSelect={selectFromView}
+                      onToggleOrganization={vizActions.toggleOrganizationCollapsed}
+                    />
+                  )}
+                </TabsContent>
+
+                <TabsContent value="analytics" className="flex-1 min-h-0 flex flex-col gap-2">
+                  <p className="text-xs text-muted-foreground" role="status">
+                    {activeFilterDescriptions.length > 0
+                      ? `Metrics reflect the active filters (${activeFilterDescriptions.length}).`
+                      : 'Metrics reflect the whole campaign.'}
+                  </p>
                   <CampaignAnalyticsPanel
-                    npcs={npcs}
-                    pcs={pcs}
-                    organizations={organizationEntities}
-                    relationships={allRelationships}
+                    npcs={analyticsData.npcs}
+                    pcs={analyticsData.pcs}
+                    organizations={analyticsData.organizations}
+                    relationships={analyticsData.relationships}
                   />
                 </TabsContent>
               </Tabs>
