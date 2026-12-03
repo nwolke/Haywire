@@ -1,277 +1,195 @@
-import { useEffect, useRef, useMemo } from "react";
-import ForceGraph2D from "react-force-graph-2d";
-import { Relationship } from "@/types/npc";
-import { EntityItem, EntityType } from "@/types/entity";
-import { Users } from "lucide-react";
-import { getRelationshipColor } from "@/domain/relationshipMetadata";
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import ForceGraph2D, { type ForceGraphMethods } from 'react-force-graph-2d';
+import { Building2, Crosshair, Maximize2, RotateCcw, Target, X } from 'lucide-react';
+import type { EntityItem } from '@/types/entity';
+import type { EntityKey, EntityRef, GraphModel, ZoomTier } from '@/types/visualization';
+import {
+  getTierRenderRules,
+  getZoomTier,
+  isEdgeVisible,
+  selectNeighborhoodKeys,
+  selectTierVisibleKeys,
+  ZOOM_TIER_LABELS,
+} from '@/domain/zoomTiers';
+import { Button } from '@/app/components/ui/button';
+import { createGraphAdapter, type GraphLink, type GraphNode } from './graph/graphAdapter';
+import { drawClusters, drawEdge, drawNode } from './graph/graphRenderers';
+import { linkTooltip, nodeTooltip } from './graph/graphTooltips';
 
 interface EntityGraphProps {
-  entities: EntityItem[];
-  relationships: Relationship[];
-  selectedEntityId?: number | null;
-  selectedEntityType?: EntityType | null;
+  model: GraphModel;
+  selectedKey?: EntityKey | null;
   onNodeClick?: (entity: EntityItem) => void;
+  onToggleOrganization?: (organization: EntityRef) => void;
+  onCollapseAll?: () => void;
+  onExpandAll?: () => void;
+  zoomTier?: ZoomTier;
+  onZoomTierChange?: (tier: ZoomTier) => void;
   width?: number;
   height?: number;
 }
-
-// Node colors by entity type
-const NPC_NODE_COLOR_INNER = '#c77dff';
-const NPC_NODE_COLOR_OUTER = '#9d4edd';
-const NPC_GLOW_COLOR = 'rgba(157, 78, 221, 0.6)';
-const NPC_BORDER_COLOR = '#e0aaff';
-const NPC_LABEL_COLOR = '#e0aaff';
-
-const PC_NODE_COLOR_INNER = '#4ade80';
-const PC_NODE_COLOR_OUTER = '#22c55e';
-const PC_GLOW_COLOR = 'rgba(34, 197, 94, 0.6)';
-const PC_BORDER_COLOR = '#86efac';
-const PC_LABEL_COLOR = '#86efac';
-
-const ORGANIZATION_NODE_COLOR_INNER = '#60a5fa';
-const ORGANIZATION_NODE_COLOR_OUTER = '#3b82f6';
-const ORGANIZATION_GLOW_COLOR = 'rgba(59, 130, 246, 0.6)';
-const ORGANIZATION_BORDER_COLOR = '#93c5fd';
-const ORGANIZATION_LABEL_COLOR = '#93c5fd';
 
 const GRAPH_CHARGE_STRENGTH = -600;
 const GRAPH_LINK_DISTANCE = 200;
 const GRAPH_LINK_STRENGTH = 0.2;
 
-const escapeHtml = (value: string) => value
-  .replaceAll('&', '&amp;')
-  .replaceAll('<', '&lt;')
-  .replaceAll('>', '&gt;')
-  .replaceAll('"', '&quot;')
-  .replaceAll("'", '&#39;');
-
-const entityTypePalette: Record<EntityType, {
-  innerColor: string;
-  outerColor: string;
-  glowColor: string;
-  borderColor: string;
-  labelColor: string;
-}> = {
-  npc: {
-    innerColor: NPC_NODE_COLOR_INNER,
-    outerColor: NPC_NODE_COLOR_OUTER,
-    glowColor: NPC_GLOW_COLOR,
-    borderColor: NPC_BORDER_COLOR,
-    labelColor: NPC_LABEL_COLOR,
-  },
-  pc: {
-    innerColor: PC_NODE_COLOR_INNER,
-    outerColor: PC_NODE_COLOR_OUTER,
-    glowColor: PC_GLOW_COLOR,
-    borderColor: PC_BORDER_COLOR,
-    labelColor: PC_LABEL_COLOR,
-  },
-  organization: {
-    innerColor: ORGANIZATION_NODE_COLOR_INNER,
-    outerColor: ORGANIZATION_NODE_COLOR_OUTER,
-    glowColor: ORGANIZATION_GLOW_COLOR,
-    borderColor: ORGANIZATION_BORDER_COLOR,
-    labelColor: ORGANIZATION_LABEL_COLOR,
-  },
-};
-
+/**
+ * Graph shell (Story 3.1): receives a prepared `GraphModel` and delegates
+ * drawing to `graph/graphRenderers`, data shaping to `graph/graphAdapter`
+ * and tooltips to `graph/graphTooltips`.
+ */
 export function EntityGraph({
-  entities,
-  relationships,
-  selectedEntityId,
-  selectedEntityType,
+  model,
+  selectedKey = null,
   onNodeClick,
+  onToggleOrganization,
+  onCollapseAll,
+  onExpandAll,
+  zoomTier = 'detail',
+  onZoomTierChange,
   width = 800,
   height = 600,
 }: EntityGraphProps) {
-  const graphRef = useRef<any>();
+  const graphRef = useRef<ForceGraphMethods<GraphNode, GraphLink>>();
+  const adapter = useMemo(() => createGraphAdapter(), []);
+  const graphData = useMemo(() => adapter.toGraphData(model), [adapter, model]);
+  const [focusKey, setFocusKey] = useState<EntityKey | null>(null);
+  const tierRef = useRef(zoomTier);
+  tierRef.current = zoomTier;
 
-  const graphData = useMemo(() => {
-    const nodes = entities.map(entity => ({
-      id: `${entity.entityType}-${entity.id}`,
-      entityId: entity.id,
-      entityType: entity.entityType,
-      name: entity.name,
-      subtitle: entity.entityType === 'npc'
-        ? [entity.lineage, entity.class].filter(Boolean).join(' • ')
-        : entity.entityType === 'pc'
-          ? 'Player Character'
-          : 'Organization',
-      entity,
-    }));
+  const nameByKey = useMemo(() => new Map(model.nodes.map(n => [n.key as string, n.name])), [model.nodes]);
+  const nodesByKey = useMemo(() => new Map(graphData.nodes.map(n => [n.id, n])), [graphData]);
 
-    const links = relationships.map(rel => {
-      // Use attitude score to determine edge width: higher magnitude = thicker line
-      const disp = rel.attitudeScore ?? 0;
-      const absDisp = Math.abs(disp);
-      const width = 1.5 + absDisp * 0.5; // Range: 1.5 to 4.0
+  const activeFocus = focusKey && model.nodes.some(n => n.key === focusKey) ? focusKey : null;
+  const visibleKeys = useMemo(() => {
+    const pinned = new Set<EntityKey>(selectedKey ? [selectedKey] : []);
+    const tierKeys = selectTierVisibleKeys(model, zoomTier, pinned);
+    if (!activeFocus) return tierKeys;
+    const neighborhood = selectNeighborhoodKeys(model, activeFocus);
+    return new Set([...tierKeys].filter(key => neighborhood.has(key)));
+  }, [model, zoomTier, selectedKey, activeFocus]);
 
-      // For negative attitude, override color to red tones regardless of type
-      let color = getRelationshipColor(rel.type);
-      if (disp <= -3) color = '#ef4444'; // strong negative = red
-      else if (disp < 0) color = '#f97316'; // mild negative = orange
-
-      return {
-        source: `${rel.entityType1}-${rel.npcId1}`,
-        target: `${rel.entityType2}-${rel.npcId2}`,
-        type: rel.type,
-        description: rel.description,
-        disposition: disp,
-        color,
-        width,
-      };
-    });
-
-    return { nodes, links };
-  }, [entities, relationships]);
+  const rules = getTierRenderRules(zoomTier);
+  const selectedNode = selectedKey ? model.nodes.find(n => n.key === selectedKey) : undefined;
 
   useEffect(() => {
-    if (graphRef.current) {
-      graphRef.current.d3Force('charge').strength(GRAPH_CHARGE_STRENGTH);
-      const linkForce = graphRef.current.d3Force('link');
-      if (linkForce) {
-        linkForce
-          .distance(GRAPH_LINK_DISTANCE)
-          .strength(GRAPH_LINK_STRENGTH);
-      }
+    const graph = graphRef.current;
+    if (!graph) return;
+    graph.d3Force('charge')?.strength?.(GRAPH_CHARGE_STRENGTH);
+    const linkForce = graph.d3Force('link');
+    if (linkForce) {
+      linkForce.distance?.(GRAPH_LINK_DISTANCE).strength?.(GRAPH_LINK_STRENGTH);
     }
-  }, [entities.length, relationships.length]);
+  }, [graphData]);
 
-  if (entities.length === 0) {
-    return (
-      <div className="flex items-center justify-center h-full bg-gradient-to-br from-card to-secondary/30 rounded-2xl border border-primary/30">
-        <div className="text-center p-8">
-          <Users className="size-16 mx-auto mb-4 text-primary/50" />
-          <p className="text-muted-foreground text-lg">No entities to visualize yet.</p>
-          <p className="text-sm text-muted-foreground mt-2">Add NPCs, PCs, and organizations to see the web!</p>
-        </div>
-      </div>
-    );
-  }
+  const handleZoom = useCallback(({ k }: { k: number }) => {
+    const next = getZoomTier(k);
+    if (next !== tierRef.current) {
+      tierRef.current = next;
+      onZoomTierChange?.(next);
+    }
+  }, [onZoomTierChange]);
 
-  if (relationships.length === 0) {
-    return (
-      <div className="flex items-center justify-center h-full bg-gradient-to-br from-card to-secondary/30 rounded-2xl border border-primary/30">
-        <div className="text-center p-8">
-          <Users className="size-16 mx-auto mb-4 text-accent/50" />
-          <p className="text-muted-foreground text-lg">No relationships defined yet.</p>
-          <p className="text-sm text-muted-foreground mt-2">Select an entity and add connections!</p>
-        </div>
-      </div>
-    );
-  }
+  const centerOn = (key: EntityKey) => {
+    const node = nodesByKey.get(key);
+    if (node?.x === undefined || node.y === undefined) return;
+    graphRef.current?.centerAt(node.x, node.y, 400);
+    graphRef.current?.zoom(2, 400);
+  };
 
-  const isSelected = (node: any) =>
-    selectedEntityId != null &&
-    node.entityId === selectedEntityId &&
-    node.entityType === selectedEntityType;
+  if (model.nodes.length === 0) return null;
+
+  const btn = 'h-7 px-2 text-xs border-primary/30 bg-card/80 hover:bg-primary/10';
 
   return (
-    <div className="border border-primary/30 rounded-2xl overflow-hidden shadow-2xl shadow-primary/10 bg-gradient-to-br from-card to-secondary/20 h-full">
-      <ForceGraph2D
+    <div
+      role="group"
+      aria-label={`Relationship graph: ${model.nodes.length} entities, ${model.edges.length} connections`}
+      className="relative border border-primary/30 rounded-2xl overflow-hidden shadow-2xl shadow-primary/10 bg-gradient-to-br from-card to-secondary/20 h-full"
+    >
+      <ForceGraph2D<GraphNode, GraphLink>
         ref={graphRef}
         graphData={graphData}
-        nodeLabel={(node: any) => {
-          const safeName = escapeHtml(String(node.name ?? ''));
-          const safeSubtitle = escapeHtml(String(node.subtitle ?? ''));
-
-          return `
-            <div style="background: linear-gradient(135deg, #1a1333 0%, #2d1b4e 100%); padding: 12px; border-radius: 8px; box-shadow: 0 4px 12px rgba(157, 78, 221, 0.3); border: 1px solid rgba(157, 78, 221, 0.3);">
-              <strong style="color: ${entityTypePalette[node.entityType as EntityType]?.outerColor ?? NPC_NODE_COLOR_OUTER}; font-size: 14px;">${safeName}</strong><br/>
-              <span style="color: #a099b8; font-size: 12px;">${safeSubtitle}</span>
-            </div>
-          `;
+        nodeId="id"
+        cooldownTime={6000}
+        nodeLabel={(node: GraphNode) => nodeTooltip(node, nameByKey)}
+        nodeVisibility={(node: GraphNode) => visibleKeys.has(node.id as EntityKey)}
+        linkVisibility={(link: GraphLink) => isEdgeVisible(link.edge, visibleKeys)}
+        linkLabel={(link: GraphLink) => linkTooltip(link, nameByKey)}
+        onRenderFramePre={(ctx: CanvasRenderingContext2D, scale: number) => {
+          drawClusters(ctx, scale, model.clusters, nodesByKey, key => visibleKeys.has(key as EntityKey), rules.showClusterHeaders);
         }}
-        nodeCanvasObject={(node: any, ctx: CanvasRenderingContext2D, globalScale: number) => { try {
-          // Guard against non-finite values during early simulation ticks
-          if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) return;
-          if (!Number.isFinite(globalScale) || globalScale === 0) return;
-
-          const selected = isSelected(node);
-          const palette = entityTypePalette[node.entityType as EntityType] ?? entityTypePalette.npc;
-          const { innerColor, outerColor, glowColor, borderColor, labelColor } = palette;
-
-          const label = node.name;
-          const fontSize = 14 / globalScale;
-          ctx.font = `bold ${fontSize}px Sans-Serif`;
-          const textWidth = ctx.measureText(label).width;
-          const bckgDimensions = [textWidth, fontSize].map(n => n + fontSize * 0.6);
-
-          const nodeRadius = selected ? 9 : 6;
-          const glowRadius = selected ? 14 : 10;
-
-          // Draw outer glow
-          const gradient = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, glowRadius);
-          gradient.addColorStop(0, glowColor);
-          gradient.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx.fillStyle = gradient;
-          ctx.beginPath();
-          ctx.arc(node.x, node.y, glowRadius, 0, 2 * Math.PI, false);
-          ctx.fill();
-
-          // Draw node circle
-          const nodeGradient = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, nodeRadius);
-          nodeGradient.addColorStop(0, innerColor);
-          nodeGradient.addColorStop(1, outerColor);
-          ctx.fillStyle = nodeGradient;
-          ctx.beginPath();
-          ctx.arc(node.x, node.y, nodeRadius, 0, 2 * Math.PI, false);
-          ctx.fill();
-
-          // Draw border (thicker when selected)
-          ctx.strokeStyle = selected ? '#ffffff' : borderColor;
-          ctx.lineWidth = selected ? 3 / globalScale : 2 / globalScale;
-          ctx.stroke();
-
-          // Draw label background
-          const labelY = node.y + nodeRadius + 6;
-          const bgGradient = ctx.createLinearGradient(
-            node.x - bckgDimensions[0] / 2,
-            labelY,
-            node.x + bckgDimensions[0] / 2,
-            labelY + bckgDimensions[1]
-          );
-          bgGradient.addColorStop(0, 'rgba(26, 19, 51, 0.95)');
-          bgGradient.addColorStop(1, 'rgba(45, 27, 78, 0.95)');
-          ctx.fillStyle = bgGradient;
-          ctx.fillRect(
-            node.x - bckgDimensions[0] / 2,
-            labelY,
-            bckgDimensions[0],
-            bckgDimensions[1]
-          );
-
-          // Label border
-          ctx.strokeStyle = selected ? outerColor : borderColor;
-          ctx.lineWidth = selected ? 1.5 / globalScale : 1 / globalScale;
-          ctx.strokeRect(
-            node.x - bckgDimensions[0] / 2,
-            labelY,
-            bckgDimensions[0],
-            bckgDimensions[1]
-          );
-
-          // Label text
-          ctx.shadowColor = outerColor;
-          ctx.shadowBlur = 4;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = labelColor;
-          ctx.fillText(label, node.x, labelY + bckgDimensions[1] / 2);
-          ctx.shadowBlur = 0;
-        } catch { /* skip frame if canvas values are invalid */ }}}
-        linkColor={(link: any) => link.color}
-        linkWidth={(link: any) => link.width ?? 3}
-
-        onNodeClick={(node: any) => {
-          if (onNodeClick && node.entity) {
-            onNodeClick(node.entity);
-          }
+        nodeCanvasObjectMode={() => 'replace'}
+        nodeCanvasObject={(node: GraphNode, ctx: CanvasRenderingContext2D, scale: number) => {
+          try {
+            drawNode(node, ctx, scale, node.id === selectedKey, rules);
+          } catch { /* skip frame if canvas values are invalid */ }
         }}
+        linkCanvasObjectMode={() => 'replace'}
+        linkCanvasObject={(link: GraphLink, ctx: CanvasRenderingContext2D, scale: number) => {
+          try {
+            drawEdge(link, ctx, scale, rules.showEdgeDetail);
+          } catch { /* skip frame if canvas values are invalid */ }
+        }}
+        onNodeClick={(node: GraphNode) => onNodeClick?.(node.model.entity)}
+        onNodeRightClick={(node: GraphNode, event: MouseEvent) => {
+          event.preventDefault();
+          if (node.model.ref.entityType === 'organization') onToggleOrganization?.(node.model.ref);
+        }}
+        onZoom={handleZoom}
         width={width}
         height={height}
         backgroundColor="#0f0a1e"
       />
+
+      <div className="absolute top-2 left-2 flex flex-col gap-1.5 items-start">
+        <span
+          className="rounded-md bg-card/80 border border-primary/30 px-2 py-0.5 text-xs text-muted-foreground"
+          role="status"
+          aria-live="polite"
+        >
+          Zoom: {ZOOM_TIER_LABELS[zoomTier]}
+        </span>
+        {activeFocus && (
+          <Button size="sm" className="h-7 text-xs" onClick={() => setFocusKey(null)} aria-label="Exit neighborhood focus">
+            <X className="size-3 mr-1" />
+            Exit focus: {nameByKey.get(activeFocus)}
+          </Button>
+        )}
+      </div>
+
+      <div className="absolute top-2 right-2 flex flex-wrap gap-1.5 justify-end max-w-[70%]" role="toolbar" aria-label="Graph navigation">
+        <Button variant="outline" className={btn} onClick={() => graphRef.current?.zoomToFit(400, 40)} aria-label="Fit to view">
+          <Maximize2 className="size-3 mr-1" />Fit
+        </Button>
+        <Button variant="outline" className={btn} onClick={() => graphRef.current?.zoom(1, 400)} aria-label="Reset zoom">
+          <RotateCcw className="size-3 mr-1" />Reset
+        </Button>
+        <Button variant="outline" className={btn} disabled={!selectedKey} onClick={() => selectedKey && centerOn(selectedKey)} aria-label="Focus selected">
+          <Crosshair className="size-3 mr-1" />Center
+        </Button>
+        <Button
+          variant="outline"
+          className={btn}
+          disabled={!selectedKey}
+          aria-pressed={activeFocus !== null}
+          onClick={() => setFocusKey(activeFocus ? null : selectedKey)}
+          aria-label="Isolate neighborhood of selected entity"
+        >
+          <Target className="size-3 mr-1" />Neighborhood
+        </Button>
+        {selectedNode?.ref.entityType === 'organization' && onToggleOrganization && (
+          <Button variant="outline" className={btn} onClick={() => onToggleOrganization(selectedNode.ref)} aria-label={selectedNode.collapsed ? 'Expand organization' : 'Collapse organization'}>
+            <Building2 className="size-3 mr-1" />{selectedNode.collapsed ? 'Expand' : 'Collapse'}
+          </Button>
+        )}
+        {onCollapseAll && (
+          <Button variant="outline" className={btn} onClick={onCollapseAll} aria-label="Collapse all organizations">Collapse all</Button>
+        )}
+        {onExpandAll && (
+          <Button variant="outline" className={btn} onClick={onExpandAll} aria-label="Expand all organizations">Expand all</Button>
+        )}
+      </div>
     </div>
   );
 }
