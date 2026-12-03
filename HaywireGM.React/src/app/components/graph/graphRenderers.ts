@@ -148,13 +148,19 @@ export function drawClusters(
   const visual = getEntityVisual('organization');
   for (const cluster of clusters) {
     if (!isVisible(cluster.key)) continue;
-    const members = [cluster.key, ...cluster.memberKeys]
+    const clusterKeys = new Set<string>([cluster.key, ...cluster.memberKeys]);
+    const clusterNodes = [...clusterKeys]
       .filter(isVisible)
       .map(key => nodesByKey.get(key))
       .filter((n): n is GraphNode => n !== undefined && n.x !== undefined && n.y !== undefined)
-      .map(n => ({ x: n.x as number, y: n.y as number }));
+      .filter(n => Number.isFinite(n.x) && Number.isFinite(n.y));
+    const members = clusterNodes.map(n => ({ x: n.x as number, y: n.y as number }));
     if (members.length < 2) continue;
-    const bounds = computeClusterBounds(members, 34);
+    const outsiders = [...nodesByKey.values()]
+      .filter(node => isVisible(node.id) && !clusterKeys.has(node.id))
+      .filter(node => node.x !== undefined && node.y !== undefined && Number.isFinite(node.x) && Number.isFinite(node.y))
+      .map(node => ({ x: node.x as number, y: node.y as number }));
+    const bounds = computeClusterBounds(members, 34, outsiders);
     if (!bounds) continue;
 
     ctx.save();

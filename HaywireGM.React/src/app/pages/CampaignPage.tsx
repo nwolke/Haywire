@@ -42,12 +42,6 @@ import { FALLBACK_RELATIONSHIP_METADATA, listKnownRelationshipTypes, MEMBERSHIP_
 import { describeActiveFilters, filterCampaignData } from "@/domain/visualizationFilters";
 import { useVisualizationState } from "@/hooks/useVisualizationState";
 
-const relationshipLegend: { type: string; color: string; label: string }[] = [
-  ...listKnownRelationshipTypes().map(entry => ({ type: entry.type, color: entry.color, label: entry.label })),
-  { type: MEMBERSHIP_METADATA.type, color: MEMBERSHIP_METADATA.color, label: MEMBERSHIP_METADATA.label },
-  { type: FALLBACK_RELATIONSHIP_METADATA.type, color: FALLBACK_RELATIONSHIP_METADATA.color, label: FALLBACK_RELATIONSHIP_METADATA.label },
-];
-
 export function CampaignPage() {
   const { id } = useParams<{ id: string }>();
   const campaignId = id ? Number(id) : undefined;
@@ -127,6 +121,41 @@ export function CampaignPage() {
     () => buildGraphViewModel({ entities, relationships: allRelationships, filters, search: debouncedSearch }),
     [entities, allRelationships, filters, debouncedSearch],
   );
+  const knownEntityKeys = useMemo(
+    () => entities.map(entity => toEntityKey({ entityType: entity.entityType, id: entity.id })),
+    [entities],
+  );
+  const relationshipLegend = useMemo(() => {
+    const rawTypes = Array.from(new Set(allRelationships.map(relationship => relationship.type)));
+    const knownEntries = listKnownRelationshipTypes();
+    const knownTypes = new Set(knownEntries.map(entry => entry.type));
+    const typesFor = (type: string) => rawTypes.filter(rawType => rawType.trim().toLowerCase() === type);
+    const membershipTypes = Array.from(new Set(
+      allRelationships
+        .filter(relationship => (relationship.entityType1 === 'organization') !== (relationship.entityType2 === 'organization'))
+        .map(relationship => relationship.type),
+    ));
+    return [
+      ...knownEntries.map(entry => ({
+        type: entry.type,
+        filterTypes: typesFor(entry.type),
+        color: entry.color,
+        label: entry.label,
+      })),
+      {
+        type: MEMBERSHIP_METADATA.type,
+        filterTypes: membershipTypes,
+        color: MEMBERSHIP_METADATA.color,
+        label: MEMBERSHIP_METADATA.label,
+      },
+      {
+        type: 'other',
+        filterTypes: rawTypes.filter(rawType => !knownTypes.has(rawType.trim().toLowerCase())),
+        color: FALLBACK_RELATIONSHIP_METADATA.color,
+        label: FALLBACK_RELATIONSHIP_METADATA.label,
+      },
+    ];
+  }, [allRelationships]);
   const graphModel = useMemo(
     () => buildGraphViewModel({
       entities,
@@ -474,6 +503,7 @@ export function CampaignPage() {
                     {viewState ?? (
                       <EntityGraph
                         model={graphModel}
+                        knownEntityKeys={knownEntityKeys}
                         selectedKey={selectedKey}
                         onNodeClick={entity => vizActions.toggleSelect({ id: entity.id, entityType: entity.entityType })}
                         onToggleOrganization={vizActions.toggleOrganizationCollapsed}
@@ -490,10 +520,10 @@ export function CampaignPage() {
                   <GraphLegend
                     items={relationshipLegend}
                     activeTypes={filters.relationshipTypes}
-                    onToggleType={type => vizActions.setFilters({
-                      relationshipTypes: filters.relationshipTypes.includes(type)
-                        ? filters.relationshipTypes.filter(t => t !== type)
-                        : [...filters.relationshipTypes, type],
+                    onToggleTypes={types => vizActions.setFilters({
+                      relationshipTypes: types.every(type => filters.relationshipTypes.includes(type))
+                        ? filters.relationshipTypes.filter(type => !types.includes(type))
+                        : [...new Set([...filters.relationshipTypes, ...types])],
                     })}
                   />
                 </TabsContent>

@@ -36,6 +36,21 @@ describe('zoom tiers', () => {
     expect(selectTierVisibleKeys(model, 'overview', new Set(['npc:2'])).has('npc:2')).toBe(true);
   });
 
+  it('counts membership endpoints as connected at mid-detail zoom', () => {
+    const membershipModel = buildGraphViewModel({
+      entities: [
+        { id: 7, name: 'Member', entityType: 'npc' },
+        { id: 8, name: 'Guild', entityType: 'organization' },
+      ],
+      relationships: [{
+        id: 2, entityType1: 'npc', npcId1: 7, entityType2: 'organization', npcId2: 8, type: 'member', attitudeScore: 0,
+      } as Relationship],
+      filters: createDefaultFilterCriteria(),
+    });
+    expect(membershipModel.edges).toHaveLength(0);
+    expect(selectTierVisibleKeys(membershipModel, 'mid-detail').has('npc:7')).toBe(true);
+  });
+
   it('badges and edge detail only at detail tier', () => {
     expect(getTierRenderRules('overview').showBadges).toBe(false);
     expect(getTierRenderRules('detail').showEdgeDetail).toBe(true);
@@ -68,5 +83,6 @@ describe('visual encodings', () => {
   it('computes cluster bounds and ignores non-finite points', () => {
     expect(computeClusterBounds([{ x: 0, y: 0 }, { x: 10, y: 20 }, { x: NaN, y: 1 }], 5)).toEqual({ x: -5, y: -5, width: 20, height: 30 });
     expect(computeClusterBounds([], 5)).toBeNull();
+    expect(computeClusterBounds([{ x: 0, y: 0 }, { x: 10, y: 20 }], 5, [{ x: 4, y: 4 }])).toBeNull();
   });
 });

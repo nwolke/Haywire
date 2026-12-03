@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { EntityGraph } from '@/app/components/EntityGraph';
 import type { EntityItem } from '@/types/entity';
 import type { Relationship } from '@/types/npc';
@@ -106,5 +106,22 @@ describe('EntityGraph', () => {
     render(<EntityGraph model={model} zoomTier="overview" />);
     expect(screen.getByRole('button', { name: /fit to view/i })).toBeTruthy();
     expect(screen.getByText(/Zoom: Overview/)).toBeTruthy();
+  });
+
+  it('keeps a newly selected entity visible when neighborhood focus still targets another entity', () => {
+    const model = buildModel(
+      [
+        { id: 1, name: 'Focused', entityType: 'npc' },
+        { id: 2, name: 'Selected', entityType: 'npc' },
+        { id: 3, name: 'Neighbor', entityType: 'pc' },
+      ],
+      [rel(1, ['npc', 1], ['pc', 3])],
+    );
+    const { rerender } = render(<EntityGraph model={model} selectedKey="npc:1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Isolate neighborhood of selected entity' }));
+    rerender(<EntityGraph model={model} selectedKey="npc:2" />);
+    const props = forceMocks.graphProps.mock.calls[forceMocks.graphProps.mock.calls.length - 1]?.[0];
+    const selected = props.graphData.nodes.find((node: any) => node.id === 'npc:2');
+    expect(props.nodeVisibility(selected)).toBe(true);
   });
 });

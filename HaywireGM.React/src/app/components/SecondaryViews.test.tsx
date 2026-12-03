@@ -40,6 +40,13 @@ describe('OrganizationHierarchy', () => {
     await userEvent.click(screen.getAllByText('Brea')[0]);
     expect(onSelect).toHaveBeenCalled();
   });
+
+  it('uses disclosure buttons and list semantics instead of incomplete tree roles', () => {
+    render(<OrganizationHierarchy model={model} collapsedOrganizations={[]} onSelect={vi.fn()} onToggleOrganization={vi.fn()} />);
+    expect(screen.queryByRole('tree')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Collapse Guild' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('list', { name: 'Organization hierarchy' })).toBeTruthy();
+  });
 });
 
 describe('RelationshipMatrix', () => {

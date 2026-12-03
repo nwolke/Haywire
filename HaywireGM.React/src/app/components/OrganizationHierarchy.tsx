@@ -56,42 +56,45 @@ export function OrganizationHierarchy({ model, collapsedOrganizations, selectedK
   };
 
   return (
-    <div className="h-full overflow-auto border border-primary/20 rounded-xl bg-card/40 p-3 space-y-2" role="tree" aria-label="Organization hierarchy">
-      {groups.map(({ organization, members }) => {
-        const collapsed = collapsedOrganizations.includes(organization.key);
-        return (
-          <div key={organization.key} role="treeitem" aria-expanded={!collapsed} aria-selected={organization.key === selectedKey}>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => onToggleOrganization(organization.ref)}
-                aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${organization.name}`}
-                className="p-1 rounded hover:bg-primary/10"
-              >
-                {collapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
-              </button>
-              <div className="flex-1">{row(organization, `${members.length} member${members.length === 1 ? '' : 's'}`)}</div>
-            </div>
-            {!collapsed && (
-              <div className="ml-7 border-l border-primary/20 pl-2" role="group">
-                {members.length === 0 && <p className="text-xs text-muted-foreground px-2 py-1">No members.</p>}
-                {members.map(({ node, source }) => (
-                  <div key={node.key} role="treeitem" aria-selected={node.key === selectedKey}>
-                    {row(node, source === 'inferred' ? 'inferred from faction' : undefined)}
-                  </div>
-                ))}
+    <div className="h-full overflow-auto border border-primary/20 rounded-xl bg-card/40 p-3">
+      <ul className="space-y-2" aria-label="Organization hierarchy">
+        {groups.map(({ organization, members }) => {
+          const collapsed = collapsedOrganizations.includes(organization.key);
+          return (
+            <li key={organization.key}>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onToggleOrganization(organization.ref)}
+                  aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${organization.name}`}
+                  aria-expanded={!collapsed}
+                  className="p-1 rounded hover:bg-primary/10"
+                >
+                  {collapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
+                </button>
+                <div className="flex-1">{row(organization, `${members.length} member${members.length === 1 ? '' : 's'}`)}</div>
               </div>
-            )}
-          </div>
-        );
-      })}
-      <div role="treeitem" aria-expanded="true">
-        <h4 className="text-xs font-semibold uppercase text-muted-foreground px-2 pt-2">Unassigned ({unassigned.length})</h4>
-        <div role="group" className="ml-2">
-          {unassigned.length === 0 && <p className="text-xs text-muted-foreground px-2 py-1">Everyone belongs to an organization.</p>}
-          {unassigned.map(node => <div key={node.key} role="treeitem" aria-selected={node.key === selectedKey}>{row(node)}</div>)}
-        </div>
-      </div>
+              {!collapsed && (
+                <ul className="ml-7 border-l border-primary/20 pl-2">
+                  {members.length === 0 && <li className="text-xs text-muted-foreground px-2 py-1">No members.</li>}
+                  {members.map(({ node, source }) => (
+                    <li key={node.key}>
+                      {row(node, source === 'inferred' ? 'inferred from faction' : undefined)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          );
+        })}
+        <li>
+          <h4 className="text-xs font-semibold uppercase text-muted-foreground px-2 pt-2">Unassigned ({unassigned.length})</h4>
+          <ul className="ml-2">
+            {unassigned.length === 0 && <li className="text-xs text-muted-foreground px-2 py-1">Everyone belongs to an organization.</li>}
+            {unassigned.map(node => <li key={node.key}>{row(node)}</li>)}
+          </ul>
+        </li>
+      </ul>
     </div>
   );
 }

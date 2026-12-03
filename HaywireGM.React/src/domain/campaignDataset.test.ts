@@ -11,6 +11,20 @@ describe('buildCampaignDataset', () => {
     expect(data.relationships.filter(r => r.isDerived)).toHaveLength(1);
   });
 
+  it('assigns synthetic organizations stable IDs independent of faction enumeration order', () => {
+    const first = buildCampaignDataset([npc(1, 'Thieves'), npc(2, 'Harbor')], [], [], []);
+    const reordered = buildCampaignDataset([npc(2, 'Harbor'), npc(1, 'Thieves')], [], [], []);
+    const withoutHarbor = buildCampaignDataset([npc(1, 'Thieves')], [], [], []);
+    const withoutThieves = buildCampaignDataset([npc(2, 'Harbor')], [], [], []);
+    const renamed = buildCampaignDataset([npc(1, 'New Guild')], [], [], []);
+    const idFor = (data: ReturnType<typeof buildCampaignDataset>, name: string) =>
+      data.organizationEntities.find(organization => organization.name === name)?.id;
+    expect(idFor(first, 'Thieves')).toBe(idFor(reordered, 'Thieves'));
+    expect(idFor(first, 'Thieves')).toBe(idFor(withoutHarbor, 'Thieves'));
+    expect(idFor(first, 'Harbor')).toBe(idFor(withoutThieves, 'Harbor'));
+    expect(idFor(first, 'Thieves')).toBe(idFor(renamed, 'New Guild'));
+  });
+
   it('does not duplicate when an explicit membership already exists', () => {
     const orgs = [{ id: 5, name: 'Thieves' }] as never[];
     const explicit = [{ id: 9, entityType1: 'npc', npcId1: 1, entityType2: 'organization', npcId2: 5, type: 'member', attitudeScore: 0 }] as never[];

@@ -42,7 +42,7 @@ export function createGraphAdapter() {
   let lastData: GraphData = { nodes: [], links: [] };
 
   return {
-    toGraphData(model: GraphModel): GraphData {
+    toGraphData(model: GraphModel, retainedKeys: readonly string[] = model.nodes.map(node => node.key)): GraphData {
       const nodes = model.nodes.map(nodeModel => {
         const cached = nodeCache.get(nodeModel.key);
         if (cached) {
@@ -54,12 +54,22 @@ export function createGraphAdapter() {
         return created;
       });
 
-      const signature = structureSignature(model);
-      if (signature === lastSignature) return lastData;
-
-      const live = new Set(nodes.map(n => n.id));
+      const retained = new Set([...retainedKeys, ...nodes.map(node => node.id)]);
       for (const key of nodeCache.keys()) {
-        if (!live.has(key)) nodeCache.delete(key);
+        if (!retained.has(key)) nodeCache.delete(key);
+      }
+
+      const signature = structureSignature(model);
+      if (signature === lastSignature) {
+        const edgesByKey = new Map(model.edges.map(edge => [edge.key, edge]));
+        lastData.links.forEach(link => {
+          const edge = edgesByKey.get(link.id);
+          if (edge) {
+            link.edge = edge;
+            link.style = getEdgeStyle(edge);
+          }
+        });
+        return lastData;
       }
 
       lastSignature = signature;

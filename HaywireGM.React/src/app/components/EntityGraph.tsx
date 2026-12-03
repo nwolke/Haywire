@@ -18,6 +18,7 @@ import { linkTooltip, nodeTooltip } from './graph/graphTooltips';
 
 interface EntityGraphProps {
   model: GraphModel;
+  knownEntityKeys?: readonly EntityKey[];
   selectedKey?: EntityKey | null;
   onNodeClick?: (entity: EntityItem) => void;
   onToggleOrganization?: (organization: EntityRef) => void;
@@ -40,6 +41,7 @@ const GRAPH_LINK_STRENGTH = 0.2;
  */
 export function EntityGraph({
   model,
+  knownEntityKeys,
   selectedKey = null,
   onNodeClick,
   onToggleOrganization,
@@ -52,7 +54,7 @@ export function EntityGraph({
 }: EntityGraphProps) {
   const graphRef = useRef<ForceGraphMethods<GraphNode, GraphLink>>();
   const adapter = useMemo(() => createGraphAdapter(), []);
-  const graphData = useMemo(() => adapter.toGraphData(model), [adapter, model]);
+  const graphData = useMemo(() => adapter.toGraphData(model, knownEntityKeys), [adapter, model, knownEntityKeys]);
   const [focusKey, setFocusKey] = useState<EntityKey | null>(null);
   const tierRef = useRef(zoomTier);
   tierRef.current = zoomTier;
@@ -66,7 +68,9 @@ export function EntityGraph({
     const tierKeys = selectTierVisibleKeys(model, zoomTier, pinned);
     if (!activeFocus) return tierKeys;
     const neighborhood = selectNeighborhoodKeys(model, activeFocus);
-    return new Set([...tierKeys].filter(key => neighborhood.has(key)));
+    const focusedKeys = new Set([...tierKeys].filter(key => neighborhood.has(key)));
+    if (selectedKey && model.nodes.some(node => node.key === selectedKey)) focusedKeys.add(selectedKey);
+    return focusedKeys;
   }, [model, zoomTier, selectedKey, activeFocus]);
 
   const rules = getTierRenderRules(zoomTier);

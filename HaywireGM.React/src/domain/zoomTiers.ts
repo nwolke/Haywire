@@ -53,6 +53,10 @@ export function selectTierVisibleKeys(
     connected.add(edge.source);
     connected.add(edge.target);
   });
+  model.memberships.forEach(membership => {
+    connected.add(`${membership.member.entityType}:${membership.member.id}` as EntityKey);
+    connected.add(`${membership.organization.entityType}:${membership.organization.id}` as EntityKey);
+  });
 
   for (const node of model.nodes) {
     const type = node.ref.entityType;

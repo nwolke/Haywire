@@ -9,6 +9,10 @@ import { resolveMemberships } from '@/domain/membershipPrecedence';
 export const SYNTHETIC_ORGANIZATION_ID_BASE = -1_000_000;
 export const SYNTHETIC_MEMBERSHIP_RELATIONSHIP_ID_BASE = -2_000_000;
 
+function getSyntheticOrganizationId(memberNpcId: number): number {
+  return SYNTHETIC_ORGANIZATION_ID_BASE - memberNpcId;
+}
+
 export interface CampaignDatasetWarning {
   relationshipId: number;
   message: string;
@@ -31,10 +35,16 @@ export function buildCampaignDataset(
   relationships: Relationship[],
 ): CampaignDataset {
   const factionNamesByKey = new Map<string, string>();
+  const factionMemberIdsByKey = new Map<string, number>();
   npcs.forEach(npc => {
     const factionName = npc.faction?.trim();
-    if (factionName && !factionNamesByKey.has(factionName.toLowerCase())) {
-      factionNamesByKey.set(factionName.toLowerCase(), factionName);
+    if (factionName) {
+      const factionKey = factionName.toLowerCase();
+      if (!factionNamesByKey.has(factionKey)) factionNamesByKey.set(factionKey, factionName);
+      const currentMemberId = factionMemberIdsByKey.get(factionKey);
+      if (currentMemberId === undefined || npc.id < currentMemberId) {
+        factionMemberIdsByKey.set(factionKey, npc.id);
+      }
     }
   });
 
@@ -61,8 +71,8 @@ export function buildCampaignDataset(
 
   const fallbackOrganizations = Array.from(factionNamesByKey.values())
     .filter(name => !matchedFactionKeys.has(name.toLowerCase()))
-    .map((name, index): EntityItem => ({
-      id: SYNTHETIC_ORGANIZATION_ID_BASE - index,
+    .map((name): EntityItem => ({
+      id: getSyntheticOrganizationId(factionMemberIdsByKey.get(name.toLowerCase())!),
       name,
       entityType: 'organization',
       isSynthetic: true,
